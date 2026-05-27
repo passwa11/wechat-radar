@@ -6,8 +6,12 @@ import TopBar, { type RangeKey } from '@/components/TopBar';
 import StatGrid, { type CardsData } from '@/components/StatGrid';
 import TrendChart, { type TrendPoint } from '@/components/TrendChart';
 import ActiveGroupsList, { type ActiveGroup } from '@/components/ActiveGroupsList';
-import CategoryChart, { type CategoryStat } from '@/components/CategoryChart';
-import IntelligenceBrief, { type DashboardIntelligence } from '@/components/IntelligenceBrief';
+import ChatRankingsList, { type ChatRanking } from '@/components/ChatRankingsList';
+import InfographicGenerator from '@/components/InfographicGenerator';
+import IntelligenceBrief, {
+  type DashboardIntelligence,
+  type DashboardSignalItem,
+} from '@/components/IntelligenceBrief';
 
 type StatsResponse = {
   ok: boolean;
@@ -17,7 +21,7 @@ type StatsResponse = {
   cards: CardsData;
   trend: { data: TrendPoint[]; peak: TrendPoint; avg: number; total: number };
   active_groups: ActiveGroup[];
-  categories: CategoryStat[];
+  chat_rankings: ChatRanking[];
   intelligence: DashboardIntelligence;
 };
 
@@ -71,6 +75,45 @@ export default function Page() {
     };
   }, [range, date, setupChecked]);
 
+  useEffect(() => {
+    if (!setupChecked || rescanning) return;
+    let cancelled = false;
+    let inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible' || inFlight) return;
+      inFlight = true;
+      try {
+        const j = await fetchStats(range, date);
+        if (!cancelled) setStats(j);
+      } catch (e) {
+        console.error(e);
+      } finally {
+        inFlight = false;
+      }
+    }, 20_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [date, range, rescanning, setupChecked]);
+
+  const ignoreSignal = useCallback(
+    async (item: DashboardSignalItem) => {
+      const r = await fetch('/api/ignored-items', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'dashboard_signal',
+          item_key: `${item.chatroom_id}:${item.local_id}`,
+          title: item.title,
+        }),
+      });
+      if (!r.ok) throw new Error('ignore failed');
+      await reload();
+    },
+    [reload],
+  );
+
   const runRescan = useCallback(
     async (full: boolean) => {
       setRescanning(true);
@@ -101,7 +144,7 @@ export default function Page() {
             try {
               const evt = JSON.parse(chunk.slice(5).trim());
               if (evt.type === 'start') {
-                setRescanInfo(`同步 ${evt.groups} 群 · ${evt.since} ~ ${evt.until}`);
+                setRescanInfo(`同步 ${evt.chats ?? evt.groups} 个会话 · ${evt.since} ~ ${evt.until}`);
               } else if (evt.type === 'progress') {
                 const pct = Math.floor((evt.done / evt.total) * 100);
                 setRescanInfo(
@@ -152,6 +195,7 @@ export default function Page() {
           rescanning={rescanning}
           onRescan={() => runRescan(false)}
           onFullSync={() => runRescan(true)}
+          extraActions={<InfographicGenerator stats={stats} />}
           rescanInfo={rescanInfo ?? infoLine(stats)}
         />
 
@@ -159,7 +203,7 @@ export default function Page() {
           <StatGrid cards={stats?.cards} days={stats?.window.days ?? 7} />
 
           <div className="mt-4">
-            <IntelligenceBrief intelligence={stats?.intelligence} />
+            <IntelligenceBrief intelligence={stats?.intelligence} onIgnoreSignal={ignoreSignal} />
           </div>
 
           <div className="mt-4">
@@ -173,7 +217,7 @@ export default function Page() {
 
           <div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-[1.4fr_1fr]">
             <ActiveGroupsList groups={stats?.active_groups ?? []} date={stats?.window.until ?? date} />
-            <CategoryChart categories={stats?.categories ?? []} />
+            <ChatRankingsList chats={stats?.chat_rankings ?? []} date={stats?.window.until ?? date} />
           </div>
         </div>
       </main>
@@ -191,7 +235,7 @@ function localToday(): string {
 
 function infoLine(stats: StatsResponse | null) {
   if (!stats) return undefined;
-  return `${stats.window.since} ~ ${stats.window.until} · 共 ${stats.cards.total_groups} 个群`;
+  return `${stats.window.since} ~ ${stats.window.until} · 共 ${stats.cards.total_groups} 个会话`;
 }
 
 async function fetchStats(range: RangeKey, date: string): Promise<StatsResponse> {
